@@ -1,0 +1,14 @@
+{
+  "pageProps": {
+    "node": {
+      "field_vactory_paragraphs": [
+        {
+          "field_vactory_component": {
+            "widget_id": "bourse_data_listing:marches-actions",
+            "widget_data": "{\"instruments\":[{\"uuid\":\"u-iam\",\"label\":\"IAM\"}],\"extra_field\":{\"collection\":{\"data\":{\"data\":[{\"attributes\":{\"ticker\":\"IAM\",\"libelleFR\":\"Maroc Telecom\",\"isin\":\"MA0000011488\",\"etatCotVal\":\"Regular Trading\",\"staticReferencePrice\":100,\"openingPrice\":100.5,\"coursCourant\":101.2,\"cumulTitresEchanges\":12000,\"cumulVolumeEchange\":1214400,\"varVeille\":1.2,\"highPrice\":102,\"lowPrice\":99.8,\"capitalisation\":80000000000,\"secteur\":\"Télécommunications\"},\"relationships\":{\"symbol\":{\"data\":{\"id\":\"u-iam\"}}}}]}}}}"
+          }
+        }
+      ]
+    }
+  }
+}

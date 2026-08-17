@@ -1,0 +1,19 @@
+[Unit]
+Description=Casa Bourse API (FastAPI — cote BVC différée)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=casabourse
+Group=casabourse
+WorkingDirectory=/home/casabourse/casa-bourse-api
+EnvironmentFile=/home/casabourse/casa-bourse-api/.env
+ExecStart=/home/casabourse/casa-bourse-api/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
+Restart=always
+RestartSec=5
+# B1s (1 GB RAM) : un seul worker, pas de reload
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
