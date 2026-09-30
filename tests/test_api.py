@@ -93,6 +93,26 @@ def test_indice_historique(client: TestClient):
     assert res.json()[0]["valeur"] == 18773.53
 
 
+def test_actions_replient_sur_sqlite_si_scrape_echoue(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    from app.db import snapshot_depuis_base
+    from app.scheduler import market_cache
+    from app.scraper import ScraperError
+
+    repli = snapshot_depuis_base()
+    assert repli is not None
+    assert any(action.ticker == "IAM" for action in repli.actions)
+
+    monkeypatch.setattr(
+        "app.scheduler.fetch_snapshot",
+        lambda: (_ for _ in ()).throw(ScraperError("réseau coupé")),
+    )
+    market_cache.clear()
+
+    res = client.get("/actions")
+    assert res.status_code == 200
+    assert any(action["ticker"] == "IAM" for action in res.json())
+
+
 def test_indicateurs_insufficient_history(client: TestClient):
     res = client.get("/actions/IAM/indicateurs")
     assert res.status_code == 200
@@ -130,3 +150,114 @@ def test_backtest_insufficient_history(client: TestClient):
     assert body["disponible"] is False
     assert "historique insuffisant" in (body["message"] or "")
     assert "conseil d'investissement" in body["avertissement"]
+
+
+def test_backtest_ibs_counts_ohlc_bars(client: TestClient):
+    res = client.get("/backtest/IAM", params={"strategie": "ibs"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["strategie"] == "ibs"
+    assert body["disponible"] is False
+    assert "OHLC" in (body["message"] or "")
+    assert "plus_haut" in (body["message"] or "")
+    # n_seances = barres OHLC valides seulement (pas les 140 closes sans High/Low)
+    assert body["n_seances"] < 5
+    assert body["frais_par_transaction_pct"] == 0.45
+
+
+def test_backtest_rsi2_uses_close_only_history(client: TestClient):
+    """RSI2 doit compter les barres Close même sans High/Low (contrairement à IBS)."""
+    from datetime import date, timedelta
+
+    from app.db import _session, _upsert_daily
+
+    Session = _session()
+    start = date(2026, 6, 1)
+    prices = [100.0]
+    for i in range(1, 20):
+        falling = ((i - 1) // 4) % 2 == 0
+        prices.append(prices[-1] * (0.90 if falling else 1.12))
+    with Session() as session:
+        for i, px in enumerate(prices):
+            _upsert_daily(
+                session,
+                ticker="IAM",
+                day=start + timedelta(days=i),
+                cours=px,
+                variation=0.0,
+                volume=None,
+                capitalisation=None,
+                source="test-rsi2",
+                updated_at=datetime(2026, 6, 1, 12, 0),
+                ouverture=None,
+                plus_haut=None,
+                plus_bas=None,
+            )
+        session.commit()
+
+    res = client.get("/backtest/IAM", params={"strategie": "rsi2", "frais_pct": 0.45})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["strategie"] == "rsi2"
+    assert body["disponible"] is True
+    assert body["n_seances"] >= 15
+    assert body["n_entrees"] is not None and body["n_entrees"] >= 1
+    assert body["frais_par_transaction_pct"] == 0.45
+    assert body["performance_strategie_pct"] is not None
+
+
+def test_backtest_scan_rsi2_sorted_and_cached(client: TestClient):
+    from datetime import date, timedelta
+
+    from app.backtest import clear_scan_cache
+    from app.db import _session, _upsert_daily
+
+    clear_scan_cache()
+    Session = _session()
+
+    def seed(ticker: str, start: date, n: int = 20) -> None:
+        prices = [100.0]
+        for i in range(1, n):
+            falling = ((i - 1) // 4) % 2 == 0
+            prices.append(prices[-1] * (0.90 if falling else 1.12))
+        with Session() as session:
+            for i, px in enumerate(prices):
+                _upsert_daily(
+                    session,
+                    ticker=ticker,
+                    day=start + timedelta(days=i),
+                    cours=px,
+                    variation=0.0,
+                    volume=None,
+                    capitalisation=None,
+                    source="test-scan",
+                    updated_at=datetime(2026, 6, 1, 12, 0),
+                    ouverture=None,
+                    plus_haut=None,
+                    plus_bas=None,
+                )
+            session.commit()
+
+    seed("AAA", date(2026, 5, 1))
+    seed("ZZZ", date(2026, 5, 1))
+
+    res = client.get("/backtest/scan", params={"strategie": "rsi2"})
+    assert res.status_code == 200
+    body = res.json()
+    assert "hasard statistique" in body["avertissement_global"]
+    assert body["depuis_cache"] is False
+    assert body["n_tickers"] >= 2
+    dispo = [r for r in body["resultats"] if r["disponible"]]
+    assert len(dispo) >= 2
+    perfs = [r["performance_strategie_pct"] for r in dispo]
+    assert perfs == sorted(perfs, reverse=True)
+    # Indisponibles après les disponibles
+    saw_indispo = False
+    for r in body["resultats"]:
+        if not r["disponible"]:
+            saw_indispo = True
+        elif saw_indispo:
+            assert False, "disponible après indisponible"
+
+    res2 = client.get("/backtest/scan", params={"strategie": "rsi2"})
+    assert res2.json()["depuis_cache"] is True

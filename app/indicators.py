@@ -108,14 +108,23 @@ def relative_volume(volume: pd.Series, window: int = VOLUME_PERIOD) -> pd.Series
 
 def bars_to_frame(points: list[PointHistorique]) -> pd.DataFrame:
     if not points:
-        return pd.DataFrame(columns=["date", "close", "volume"])
+        return pd.DataFrame(columns=["date", "close", "high", "low", "volume"])
     return pd.DataFrame(
         {
             "date": [p.date for p in points],
             "close": [p.cours_cloture for p in points],
+            "high": [p.plus_haut if p.plus_haut is not None else float("nan") for p in points],
+            "low": [p.plus_bas if p.plus_bas is not None else float("nan") for p in points],
             "volume": [p.volume if p.volume is not None else float("nan") for p in points],
         }
     ).sort_values("date")
+
+
+def filter_ohlc_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """Ne garde que les séances avec plus_haut et plus_bas renseignés (requis pour IBS)."""
+    if frame.empty or "high" not in frame.columns or "low" not in frame.columns:
+        return pd.DataFrame(columns=frame.columns if len(frame.columns) else ["date", "close", "high", "low", "volume"])
+    return frame.dropna(subset=["high", "low"]).reset_index(drop=True)
 
 
 def compute_from_frame(frame: pd.DataFrame) -> IndicatorSnapshot:

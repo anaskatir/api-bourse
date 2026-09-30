@@ -26,6 +26,26 @@ cp .env.example .env
 uvicorn app.main:app --reload --port 8000
 ```
 
+Au démarrage, l'API sert d'abord la dernière séance déjà en SQLite (`data/cote.db`),
+puis le scheduler tente un scrape live (toutes les 10 min). `/actions` ne lit
+**pas** la base : il lit un cache mémoire. Sans ce repli, un scrape lent ou
+bloqué par le WAF laissait `/actions` vide le temps que le premier cycle finisse
+— plus long que le timeout 15 s du proxy Next.
+
+Scrape manuel, sans attendre 10 minutes :
+
+```bash
+# pendant que uvicorn tourne
+curl -X POST http://localhost:8000/rafraichir
+
+# ou hors serveur
+.venv\Scripts\python scripts/rafraichir.py
+```
+
+Pas de fichier `.env` requis en local : `CASA_BOURSE_SKIP_SCHEDULER` vaut `0`
+par défaut. Ne pas laisser `SKIP_SCHEDULER=1` dans le même terminal que celui
+où `pytest` a été lancé (`set` Windows persiste pour la session).
+
 Docs interactives : http://localhost:8000/docs
 
 ## Lancer en production
@@ -74,6 +94,7 @@ SQLite (`CASA_BOURSE_DB_PATH`, défaut `data/cote.db`) :
 | `quotes` | snapshot intra-jour | audit de chaque scrape |
 | `daily_bars` | 1 ligne / action / séance | barres quotidiennes |
 | `indices_historique` | 1 ligne / indice / séance | MASI, MADEX |
+| `portefeuille_positions` | 1 ligne / lot simulé | suivi fictif (pas un ordre réel) |
 
 Couverture : `GET /health` → `historique.n_seances`.
 
@@ -86,9 +107,33 @@ curl http://localhost:8000/actions/IAM
 curl http://localhost:8000/actions/IAM/indicateurs
 curl http://localhost:8000/actions/IAM/analyse
 curl "http://localhost:8000/backtest/IAM?strategie=mm_cross"
+curl "http://localhost:8000/backtest/IAM?strategie=ibs"
+curl "http://localhost:8000/backtest/IAM?strategie=rsi2"
+curl "http://localhost:8000/backtest/scan?strategie=rsi2"
 curl http://localhost:8000/indices/masi
 curl http://localhost:8000/indices/madex   # 503 si fallback WafaBourse seul
+curl http://localhost:8000/portefeuille/positions
+curl http://localhost:8000/portefeuille/performance
+curl -X POST http://localhost:8000/rafraichir   # scrape immédiat, hors production
 ```
+
+### Portefeuille simulé
+
+Outil de suivi, pas un conseiller. Les positions sont fictives ; aucun ordre n'est transmis.
+
+| Méthode | Chemin | Rôle |
+| --- | --- | --- |
+| `POST` | `/portefeuille/positions` | créer un lot (`ticker`, `quantite`, `prix_achat`, `date_achat`, `notes`) |
+| `GET` | `/portefeuille/positions` | lister les lots, valorisés au cours actuel |
+| `PATCH` | `/portefeuille/positions/{id}` | modifier ou solder (`date_vente` ; `prix_vente` optionnel = cours actuel) |
+| `DELETE` | `/portefeuille/positions/{id}` | supprimer un lot |
+| `GET` | `/portefeuille/performance` | P&L (MAD et %) et comparaison factuelle au MASI |
+
+`GET /portefeuille/performance` compare le P&L du portefeuille (réalisé + latent) à la variation du MASI entre la première date d'achat et la dernière valeur connue. Si l'historique MASI ne couvre pas toute la période, les champs numériques restent remplis quand c'est possible et `message` l'explique. `comparaison_significative` n'est vrai qu'à partir de 20 séances avec couverture complète — en deçà, l'écart est calculé mais présenté comme trop court pour une tendance.
+
+Le champ `avertissement` est toujours présent. Aucun champ de recommandation n'est renvoyé.
+
+La table est créée au démarrage (`create_all`) : redémarrer l'API suffit, pas de migration manuelle.
 
 ## Tests
 

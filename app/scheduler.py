@@ -7,7 +7,7 @@ import logging
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from app.cache import TtlCache
-from app.db import persist_snapshot
+from app.db import persist_snapshot, snapshot_depuis_base
 from app.models import SnapshotMarche
 from app.scraper import ScraperError, fetch_snapshot
 
@@ -23,9 +23,11 @@ _scheduler: BackgroundScheduler | None = None
 def refresh_market(force: bool = False) -> SnapshotMarche:
     if not force:
         cached = market_cache.get()
-        if cached is not None:
+        if cached is not None and cached.actions:
             return cached
     snapshot = fetch_snapshot()
+    if not snapshot.actions:
+        raise ScraperError("Cote vide renvoyée par la source")
     market_cache.set(snapshot)
     try:
         persist_snapshot(snapshot)
@@ -65,3 +67,10 @@ def start_scheduler() -> None:
         refresh_market(force=True)
     except ScraperError as exc:
         logger.warning("Premier scrape en échec: %s", exc)
+        repli = snapshot_depuis_base()
+        if repli:
+            market_cache.set(repli)
+            logger.info(
+                "Cote servie depuis SQLite en attendant un scrape réussi: %s actions",
+                len(repli.actions),
+            )

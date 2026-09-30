@@ -39,6 +39,8 @@ def analyse_ticker(ticker: str) -> AnalyseResponse:
     last_close = points[-1].cours_cloture if points else None
     mm_ok = backtest_ticker(key, "mm_cross").disponible
     rsi_ok = backtest_ticker(key, "rsi").disponible
+    ibs_ok = backtest_ticker(key, "ibs").disponible
+    rsi2_ok = backtest_ticker(key, "rsi2").disponible
     return AnalyseResponse(
         ticker=key,
         cours_actuel=last_close,
@@ -46,6 +48,6 @@ def analyse_ticker(ticker: str) -> AnalyseResponse:
         rsi=indicateurs.rsi,
         rsi_zone=_rsi_zone(indicateurs.rsi),
         volume_relatif=indicateurs.volume_relatif,
-        backtest_disponible=mm_ok or rsi_ok,
+        backtest_disponible=mm_ok or rsi_ok or ibs_ok or rsi2_ok,
         message=indicateurs.message,
     )

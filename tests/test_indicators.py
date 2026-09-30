@@ -34,6 +34,23 @@ def test_rsi_strictly_rising_is_100():
     assert float(rsi.iloc[14]) == 100.0
 
 
+def test_rsi2_hand_verified_on_three_closes():
+    """RSI(2) : première valeur à l'index 2 (3 clôtures, 2 variations).
+
+    100 → 102 (+2) → 101 (−1)
+    avg_gain = 1.0, avg_loss = 0.5, RS = 2 → RSI = 100 − 100/3 ≈ 66.6667
+    """
+    close = pd.Series([100.0, 102.0, 101.0])
+    rsi = rsi_wilder(close, period=2)
+    assert pd.isna(rsi.iloc[0]) and pd.isna(rsi.iloc[1])
+    assert abs(float(rsi.iloc[2]) - (100.0 - 100.0 / 3.0)) < 1e-9
+
+
+def test_rsi_default_period_still_14():
+    close = pd.Series([float(10 + i) for i in range(15)])
+    assert float(rsi_wilder(close).iloc[14]) == float(rsi_wilder(close, period=14).iloc[14])
+
+
 def test_relative_volume_flat_is_one():
     volume = pd.Series([100.0] * 20)
     rel = relative_volume(volume, 20)

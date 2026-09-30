@@ -34,6 +34,11 @@ class TtlCache(Generic[T]):
         with self._lock:
             return self._value
 
+    def clear(self) -> None:
+        with self._lock:
+            self._value = None
+            self._ts = 0.0
+
     def age_seconds(self) -> Optional[float]:
         with self._lock:
             if not self._ts:
