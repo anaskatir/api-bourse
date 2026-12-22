@@ -6,11 +6,15 @@ import pandas as pd
 
 from app.backtest import (
     apply_signals,
+    backtest_frame,
     compute_ibs,
+    detect_connors_pullback,
     detect_ibs_levels,
     detect_mm_cross,
+    detect_rsi2_sma200,
     detect_rsi_extremes,
     run_backtest,
+    sma200_insufficient_message,
 )
 from app.indicators import InsufficientHistoryError, sma
 
@@ -199,3 +203,157 @@ def test_rsi2_insufficient_history():
     except InsufficientHistoryError as exc:
         assert exc.need == 15
         assert "RSI(2)" in str(exc)
+
+
+def test_sma200_known_value_and_warmup():
+    series = pd.Series([float(i) for i in range(1, 201)])
+    out = sma(series, 200)
+    assert pd.isna(out.iloc[198])
+    assert out.iloc[199] == 100.5
+
+
+def test_rsi2_sma200_blocks_entry_when_close_below_sma(monkeypatch):
+    close = pd.Series([100.0] * 200)
+
+    def fake_rsi(series, period=2):
+        out = pd.Series([50.0] * len(series))
+        out.iloc[-1] = 5.0
+        return out
+
+    monkeypatch.setattr("app.backtest.rsi_wilder", fake_rsi)
+    monkeypatch.setattr("app.backtest.sma", lambda series, window: pd.Series([110.0] * len(series)))
+    signals = detect_rsi2_sma200(close)
+    assert not any(sig.kind == "entree" for sig in signals)
+
+
+def test_rsi2_sma200_allows_entry_when_close_above_sma(monkeypatch):
+    close = pd.Series([100.0] * 200)
+
+    def fake_rsi(series, period=2):
+        out = pd.Series([50.0] * len(series))
+        out.iloc[-1] = 5.0
+        return out
+
+    monkeypatch.setattr("app.backtest.rsi_wilder", fake_rsi)
+    monkeypatch.setattr("app.backtest.sma", lambda series, window: pd.Series([90.0] * len(series)))
+    signals = detect_rsi2_sma200(close)
+    assert any(sig.kind == "entree" and sig.index == 199 for sig in signals)
+
+
+def test_rsi2_sma200_insufficient_uses_longest_contiguous_segment():
+    left = [date(2026, 1, 2) + timedelta(days=i) for i in range(40)]
+    right_start = left[-1] + timedelta(days=20)
+    right = [right_start + timedelta(days=i) for i in range(30)]
+    frame = pd.DataFrame(
+        {
+            "date": left + right,
+            "close": [100.0] * (len(left) + len(right)),
+        }
+    )
+    response = backtest_frame("TEST", frame, "rsi2_sma200")
+    assert response.disponible is False
+    assert response.message == sma200_insufficient_message(40)
+    assert response.n_seances == 40
+
+
+def test_rsi2_sma200_drops_short_tail_after_gap():
+    long_n = 220
+    short_n = 30
+    start = date(2024, 1, 2)
+    long_dates = [start + timedelta(days=i) for i in range(long_n)]
+    gap_start = long_dates[-1] + timedelta(days=20)
+    short_dates = [gap_start + timedelta(days=i) for i in range(short_n)]
+    dates = long_dates + short_dates
+    frame = pd.DataFrame({"date": dates, "close": [100.0 + (i % 7) for i in range(len(dates))]})
+    response = backtest_frame("TEST", frame, "rsi2_sma200")
+    assert response.disponible is True
+    assert response.n_seances == long_n
+    assert response.periode_fin == long_dates[-1]
+    assert response.message is not None
+    assert "Résultat basé sur les données jusqu'au 2024-08-08" in response.message or (
+        f"jusqu'au {long_dates[-1].isoformat()}" in response.message
+    )
+    assert "période récente" in response.message
+    assert f"{short_n}/200" in response.message
+
+
+def test_connors_ne_sort_pas_le_jour_de_l_entree(monkeypatch):
+    close = pd.Series([100.0] * 200)
+
+    def fake_rsi(series, period=2):
+        out = pd.Series([50.0] * len(series))
+        out.iloc[-1] = 5.0
+        return out
+
+    def fake_sma(series, window):
+        if window == 200:
+            return pd.Series([90.0] * len(series))
+        if window == 10:
+            return pd.Series([90.0] * len(series))
+        raise AssertionError(window)
+
+    monkeypatch.setattr("app.backtest.rsi_wilder", fake_rsi)
+    monkeypatch.setattr("app.backtest.sma", fake_sma)
+    signals = detect_connors_pullback(close)
+    assert [sig for sig in signals if sig.kind == "entree" and sig.index == 199]
+    assert not any(sig.kind == "sortie" and sig.index == 199 for sig in signals)
+
+
+def test_connors_sort_le_lendemain_si_close_depasse_sma10(monkeypatch):
+    close = pd.Series([100.0] * 200)
+
+    def fake_rsi(series, period=2):
+        out = pd.Series([50.0] * len(series))
+        out.iloc[-2] = 5.0
+        return out
+
+    def fake_sma(series, window):
+        if window == 200:
+            return pd.Series([90.0] * len(series))
+        if window == 10:
+            out = pd.Series([110.0] * len(series))
+            out.iloc[-1] = 90.0
+            return out
+        raise AssertionError(window)
+
+    monkeypatch.setattr("app.backtest.rsi_wilder", fake_rsi)
+    monkeypatch.setattr("app.backtest.sma", fake_sma)
+    signals = detect_connors_pullback(close)
+    assert any(sig.kind == "entree" and sig.index == 198 for sig in signals)
+    assert any(sig.kind == "sortie" and sig.index == 199 for sig in signals)
+
+
+def test_connors_bloque_l_entree_sous_sma200(monkeypatch):
+    close = pd.Series([100.0] * 200)
+
+    def fake_rsi(series, period=2):
+        out = pd.Series([50.0] * len(series))
+        out.iloc[-1] = 5.0
+        return out
+
+    def fake_sma(series, window):
+        return pd.Series([110.0] * len(series))
+
+    monkeypatch.setattr("app.backtest.rsi_wilder", fake_rsi)
+    monkeypatch.setattr("app.backtest.sma", fake_sma)
+    signals = detect_connors_pullback(close)
+    assert not any(sig.kind == "entree" for sig in signals)
+
+
+def test_connors_exclut_le_segment_recent_trop_court():
+    long_n = 220
+    short_n = 30
+    start = date(2024, 1, 2)
+    long_dates = [start + timedelta(days=i) for i in range(long_n)]
+    gap_start = long_dates[-1] + timedelta(days=20)
+    short_dates = [gap_start + timedelta(days=i) for i in range(short_n)]
+    frame = pd.DataFrame(
+        {"date": long_dates + short_dates, "close": [100.0 + (i % 7) for i in range(long_n + short_n)]}
+    )
+    response = backtest_frame("TEST", frame, "connors_pullback")
+    assert response.disponible is True
+    assert response.n_seances == long_n
+    assert response.periode_fin == long_dates[-1]
+    assert response.message is not None
+    assert "période récente" in response.message
+    assert f"{short_n}/200" in response.message

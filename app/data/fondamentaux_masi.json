@@ -1,0 +1,17 @@
+{
+  "date_revue": "2026-12-18",
+  "criteres": [
+    "Résultat net consolidé positif sur le dernier exercice audité AMMC",
+    "Dette nette / EBITDA < 3,0x (hors banques et assurances)",
+    "Absence de procédure de liquidation, redressement ou alerte majeure de continuité"
+  ],
+  "exclus": {
+    "SAM": "Raffinerie à l'arrêt / liquidation judiciaire",
+    "DEL": "Rentabilité fragile / faible visibilité financière",
+    "MDP": "Résultats volatils / faible marge structurelle"
+  },
+  "notes": {
+    "GTM": "Vigilance BFR & hausse dette nette S1 2026 (2 400 MMAD) — autorisé uniquement sous discipline stricte du Stop-Loss -8 %.",
+    "T2S": "Croissance forte mais aucun dividende et BFR public sensible — soumis au filtre de liquidité ADV20."
+  }
+}

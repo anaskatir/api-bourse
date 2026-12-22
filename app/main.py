@@ -2,39 +2,47 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import RedirectResponse
 
 from app.analyse import analyse_ticker
-from app.backtest import DEFAULT_FEE_PCT, backtest_ticker, scan_backtests
+from app.backtest import DEFAULT_FEE_PCT, backtest_ticker, scan_backtests, signaux_rsi2_du_jour
 from app.config import settings
-from app.db import history_coverage, history_for, index_history_for, init_db, snapshot_depuis_base, trading_date_for
+from app.db import all_history_window, history_coverage, history_for, index_history_for, init_db, snapshot_depuis_base, trading_date_for
 from app.indicators import compute_indicators
 from app.models import (
     Action,
     AnalyseResponse,
     BacktestResponse,
     BacktestScanResponse,
+    EssaiDemarrerBody,
+    EssaiEtatResponse,
     HealthResponse,
     IndicateursResponse,
     Indice,
+    OpcvmResponse,
     PointHistorique,
     PointIndice,
     PortefeuillePerformance,
     PositionCreate,
     PositionPatch,
     PositionValorisee,
+    SignauxJourResponse,
     StrategieBacktest,
     StrategieScan,
+    SurvivanteSemaine,
+    SurvivantesSemaineResponse,
 )
 from app.portefeuille import creer as creer_position
 from app.portefeuille import lister as lister_positions
 from app.portefeuille import modifier as modifier_position
 from app.portefeuille import performance as performance_portefeuille
 from app.portefeuille import supprimer as supprimer_position
+from app import essai as essai_svc
+from app import opcvm as opcvm_svc
 from app.scheduler import CACHE_TTL_SECONDS, market_cache, refresh_market, start_scheduler
 from app.scraper import ScraperError
 
@@ -200,9 +208,51 @@ def get_action(ticker: str) -> Action:
     return action
 
 
+@app.get("/signaux/jour", response_model=SignauxJourResponse)
+def get_signaux_jour(
+    strategie: StrategieScan = Query("rsi2", description="Pour l'instant : rsi2 uniquement"),
+) -> SignauxJourResponse:
+    """Signaux de la dernière séance (paper trading / essai)."""
+    if strategie != "rsi2":
+        raise HTTPException(
+            status_code=400,
+            detail="Seule la stratégie rsi2 est disponible pour les signaux du jour.",
+        )
+    return signaux_rsi2_du_jour()
+
+
+@app.get("/essai", response_model=EssaiEtatResponse)
+def get_essai() -> EssaiEtatResponse:
+    return essai_svc.etat(inclure_termine=True)
+
+
+@app.post("/essai/demarrer", response_model=EssaiEtatResponse)
+def post_essai_demarrer(body: EssaiDemarrerBody) -> EssaiEtatResponse:
+    return essai_svc.demarrer(body)
+
+
+@app.post("/essai/cloturer", response_model=EssaiEtatResponse)
+def post_essai_cloturer() -> EssaiEtatResponse:
+    return essai_svc.cloturer()
+
+
+@app.post("/essai/reset")
+def post_essai_reset() -> dict:
+    return essai_svc.reset()
+
+
+@app.post("/essai/appliquer", response_model=EssaiEtatResponse)
+def post_essai_appliquer() -> EssaiEtatResponse:
+    """Force l'application du jour (debug / rattrapage)."""
+    out = essai_svc.appliquer_jour(force=True)
+    if out is None:
+        raise HTTPException(status_code=404, detail="Aucun essai actif")
+    return out
+
+
 @app.get("/backtest/scan", response_model=BacktestScanResponse)
 def get_backtest_scan(
-    strategie: StrategieScan = Query(..., description="rsi2, ibs, roc ou donchian"),
+    strategie: StrategieScan = Query(..., description="rsi2, rsi2_sma200, connors_pullback, ibs, roc ou donchian"),
     frais_pct: float = Query(
         DEFAULT_FEE_PCT,
         ge=0.3,
@@ -219,7 +269,7 @@ def get_backtest(
     ticker: str,
     strategie: StrategieBacktest = Query(
         ...,
-        description="mm_cross, rsi, ibs, rsi2, roc ou donchian",
+        description="mm_cross, rsi, ibs, rsi2, rsi2_sma200, connors_pullback, roc ou donchian",
     ),
     frais_pct: float = Query(
         DEFAULT_FEE_PCT,
@@ -301,6 +351,84 @@ def delete_position_endpoint(position_id: int) -> None:
 def get_performance() -> PortefeuillePerformance:
     _, cours, masi, masi_date = _marche_live()
     return performance_portefeuille(cours, masi, masi_date)
+
+
+@app.get("/opcvm", response_model=OpcvmResponse, tags=["OPCVM"])
+def get_opcvm(force: bool = Query(False)):
+    try:
+        return opcvm_svc.obtenir_opcvm(force_refresh=force)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"OPCVM ASFIM indisponible: {exc}") from exc
+
+
+@app.get("/marche/survivantes", response_model=SurvivantesSemaineResponse, tags=["Marché"])
+def get_survivantes_semaine() -> SurvivantesSemaineResponse:
+    """Retourne exclusivement les actions strictement positives sur la semaine (sans repli journalier)."""
+    snap = _snapshot()
+    if not snap.actions:
+        return SurvivantesSemaineResponse()
+
+    latest_day = trading_date_for(snap.scraped_at) or snap.scraped_at.date()
+    win_start = latest_day - timedelta(days=7)
+    hist_by_ticker = all_history_window(latest_day - timedelta(days=10), latest_day)
+
+    dates_semaine: set[date] = set()
+    for pts in hist_by_ticker.values():
+        for pt in pts:
+            if pt.date >= win_start and pt.cours_cloture > 0:
+                dates_semaine.add(pt.date)
+
+    # Historique hebdomadaire insuffisant : aucun repli journalier trompeur
+    if len(dates_semaine) < 2:
+        return SurvivantesSemaineResponse(
+            date_debut=latest_day.isoformat(),
+            date_fin=latest_day.isoformat(),
+            nb_seances=len(dates_semaine),
+            nb_survivantes=0,
+            survivantes=[],
+        )
+
+    sorted_dates = sorted(dates_semaine)
+    d_debut = sorted_dates[0]
+    d_fin = sorted_dates[-1]
+    weekly_surv: list[SurvivanteSemaine] = []
+    for a in snap.actions:
+        if a.dernier_cours is None or a.dernier_cours <= 0:
+            continue
+        pts_all = [
+            p
+            for p in hist_by_ticker.get(a.ticker.upper(), [])
+            if p.cours_cloture > 0 and p.date < latest_day
+        ]
+        if not pts_all:
+            continue
+        in_win = [p for p in pts_all if p.date >= win_start]
+        ref_bar = in_win[0] if in_win else pts_all[-1]
+        p0 = float(ref_bar.cours_cloture)
+        if p0 <= 0:
+            continue
+        perf = round((float(a.dernier_cours) / p0 - 1.0) * 100.0, 2)
+        if perf <= 0:
+            continue
+        weekly_surv.append(
+            SurvivanteSemaine(
+                ticker=a.ticker,
+                nom=a.nom,
+                cours=round(float(a.dernier_cours), 2),
+                perf_semaine_pct=perf,
+                variation_jour_pct=round(float(a.variation_pct), 2) if a.variation_pct is not None else None,
+                volume=a.volume,
+            )
+        )
+
+    weekly_surv.sort(key=lambda x: x.perf_semaine_pct, reverse=True)
+    return SurvivantesSemaineResponse(
+        date_debut=d_debut.isoformat(),
+        date_fin=d_fin.isoformat(),
+        nb_seances=len(sorted_dates),
+        nb_survivantes=len(weekly_surv),
+        survivantes=weekly_surv[:12],
+    )
 
 
 @app.post("/rafraichir")

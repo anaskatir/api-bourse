@@ -20,6 +20,26 @@ market_cache = TtlCache[SnapshotMarche](ttl_seconds=CACHE_TTL_SECONDS)
 _scheduler: BackgroundScheduler | None = None
 
 
+def _job_essai_jour() -> None:
+    """Applique la strat essai du jour (paper). Erreurs loguées, jamais fatales."""
+    try:
+        from app.essai import appliquer_tous
+
+        appliquer_tous(force=False)
+    except Exception:  # noqa: BLE001
+        logger.exception("Job essai-jour en échec")
+
+
+def _job_opcvm_asfim() -> None:
+    """Rafraîchit le tableau hebdomadaire officiel des OPCVM depuis ASFIM."""
+    try:
+        from app.opcvm import obtenir_opcvm
+
+        obtenir_opcvm(force_refresh=True)
+    except Exception:  # noqa: BLE001
+        logger.exception("Job opcvm-asfim en échec")
+
+
 def refresh_market(force: bool = False) -> SnapshotMarche:
     if not force:
         cached = market_cache.get()
@@ -62,10 +82,30 @@ def start_scheduler() -> None:
         id="bvc-close",
         timezone="Africa/Casablanca",
     )
+    # Essai paper : après clôture + marge pour figer les barres
+    _scheduler.add_job(
+        _job_essai_jour,
+        "cron",
+        day_of_week="mon-fri",
+        hour=16,
+        minute=5,
+        id="essai-jour",
+        timezone="Africa/Casablanca",
+    )
+    # OPCVM ASFIM : rafraîchissement quotidien en fin de journée
+    _scheduler.add_job(
+        _job_opcvm_asfim,
+        "cron",
+        day_of_week="mon-fri",
+        hour=19,
+        minute=15,
+        id="opcvm-asfim",
+        timezone="Africa/Casablanca",
+    )
     _scheduler.start()
     try:
         refresh_market(force=True)
-    except ScraperError as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("Premier scrape en échec: %s", exc)
         repli = snapshot_depuis_base()
         if repli:
